@@ -33,6 +33,40 @@ func BenchmarkFindEnvsFromPaths(b *testing.B) {
 	}
 }
 
+func TestFindEnvsSkipsVendor(t *testing.T) {
+	dir := t.TempDir()
+	write := func(content string, path ...string) {
+		file := filepath.Join(append([]string{dir}, path...)...)
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0755))
+		require.NoError(t, os.WriteFile(file, []byte(content), 0600))
+	}
+	env := `{"apiVersion": "tanka.dev/v1alpha1", "kind": "Environment", "metadata": {"name": "%s"}, "spec": {"namespace": "ns"}}`
+
+	write("{}", "jsonnetfile.json")
+	write("{}", "environments", "default", "main.jsonnet")
+	write(fmt.Sprintf(env, "default"), "environments", "default", "spec.json")
+	// an environment that is called vendor is not a library
+	write("{}", "environments", "vendor", "main.jsonnet")
+	write(fmt.Sprintf(env, "vendor"), "environments", "vendor", "spec.json")
+	// the library imports something that is not installed in this project
+	library := []string{"vendor", "github.com", "org", "lib"}
+	write(`import "missing.libsonnet"`, append(library, "broken", "main.jsonnet")...)
+	write(fmt.Sprintf(env, "example"), append(library, "example", "main.jsonnet")...)
+
+	find := func(path ...string) []string {
+		envs, err := FindEnvs(t.Context(), filepath.Join(append([]string{dir}, path...)...), FindOpts{})
+		require.NoError(t, err)
+		names := []string{}
+		for _, e := range envs {
+			names = append(names, e.Metadata.Name)
+		}
+		return names
+	}
+
+	require.ElementsMatch(t, []string{"environments/default", "environments/vendor"}, find())
+	require.Equal(t, []string{"example"}, find(append(library, "example")...))
+}
+
 // create a directory with lots of inline and static environments
 func buildLargeEnvironmentDirForFindTest(t testing.TB) (string, []string) {
 	t.Helper()

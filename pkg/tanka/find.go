@@ -3,8 +3,10 @@ package tanka
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/grafana/tanka/internal/telemetry"
@@ -27,7 +29,7 @@ type FindOpts struct {
 // FindEnvs returns metadata of all environments recursively found in 'path'.
 // Each directory is tested and included if it is a valid environment, either
 // static or inline. If a directory is a valid environment, its subdirectories
-// are not checked.
+// are not checked. External libraries in vendor/ are skipped.
 func FindEnvs(ctx context.Context, path string, opts FindOpts) ([]*v1alpha1.Environment, error) {
 	return findEnvsFromPaths(ctx, []string{path}, opts)
 }
@@ -89,7 +91,7 @@ func findJsonnetFilesFromPaths(paths []string, opts FindOpts) ([]string, error) 
 				jsonnetFiles, err := jsonnet.FindFiles(path, nil)
 				var mainFiles []string
 				for _, file := range jsonnetFiles {
-					if filepath.Base(file) == jpath.DefaultEntrypoint {
+					if filepath.Base(file) == jpath.DefaultEntrypoint && !isVendored(path, file) {
 						mainFiles = append(mainFiles, file)
 					}
 				}
@@ -122,6 +124,29 @@ func findJsonnetFilesFromPaths(paths []string, opts FindOpts) ([]string, error) 
 	}
 
 	return jsonnetFiles, nil
+}
+
+// isVendored reports whether file belongs to an external library that
+// jsonnet-bundler installed below path. Such a library may have a main.jsonnet
+// of its own, which is not an environment of this project and often can't be
+// evaluated from here. Files are still found if path is inside vendor/.
+func isVendored(path, file string) bool {
+	rel, err := filepath.Rel(path, file)
+	if err != nil {
+		return false
+	}
+
+	dir := path
+	for _, name := range strings.Split(filepath.ToSlash(rel), "/") {
+		if name == "vendor" {
+			// an environment can be called "vendor" as well
+			if _, err := os.Stat(filepath.Join(dir, "jsonnetfile.json")); err == nil {
+				return true
+			}
+		}
+		dir = filepath.Join(dir, name)
+	}
+	return false
 }
 
 // find all environments within jsonnet files
