@@ -3,8 +3,11 @@ package goimpl
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 
 	jsonnet "github.com/google/go-jsonnet"
+	"github.com/grafana/tanka/pkg/jsonnet/jpath"
+	"github.com/rs/zerolog/log"
 )
 
 const locationInternal = "<internal>"
@@ -53,6 +56,8 @@ func (i *extendedImporter) Import(importedFrom, importedPath string) (contents j
 		}
 	}
 
+	warnEnvironmentImport(importedFrom, foundAt)
+
 	// check if needs postprocessing
 	for _, processor := range i.processors {
 		c, err := processor(contents.String(), foundAt)
@@ -66,6 +71,36 @@ func (i *extendedImporter) Import(importedFrom, importedPath string) (contents j
 	}
 
 	return contents, foundAt, nil
+}
+
+// importedEnvironments holds the imports that were already warned about, because
+// Tanka evaluates an environment more than once in a single run
+var importedEnvironments sync.Map
+
+// warnEnvironmentImport logs a warning if a file imports the entrypoint of an
+// environment, for example a library in lib/ or another environment. Shared code
+// belongs in a library instead.
+func warnEnvironmentImport(importedFrom, foundAt string) {
+	if importedFrom == "" || filepath.Base(foundAt) != jpath.DefaultEntrypoint {
+		return
+	}
+
+	// Tanka itself imports the entrypoint from a snippet that has its path
+	from, err := filepath.Abs(importedFrom)
+	if err != nil {
+		return
+	}
+	environment, err := filepath.Abs(foundAt)
+	if err != nil || from == environment || filepath.Dir(environment) == from {
+		return
+	}
+
+	if _, warned := importedEnvironments.LoadOrStore([2]string{from, environment}, true); !warned {
+		log.Warn().
+			Str("file", from).
+			Str("environment", environment).
+			Msg("Environments should not be imported by other files. Move the shared code to a library")
+	}
 }
 
 // tkLoader provides `tk.libsonnet` from memory (builtin)
